@@ -72,8 +72,10 @@ cp .env.example .env        # then set ANTHROPIC_API_KEY
 | `EMBEDDING_MODEL`    | sentence-transformers model ID (example: `sentence-transformers/all-MiniLM-L6-v2`) |
 
 All five variables are required. Settings are read and checked once, when the
-server starts. If `TOP_K`, `TOXICITY_THRESHOLD` or `EMBEDDING_MODEL` is missing
-or invalid, the server won't start and logs the error. If `ANTHROPIC_API_KEY`
+server starts. If `TOP_K` or `TOXICITY_THRESHOLD` is missing or invalid, or
+`EMBEDDING_MODEL` is missing, the server won't start and logs the error. A
+wrong `EMBEDDING_MODEL` ID isn't caught at startup: the model loads on the
+first `/ingest` or `/ask`, which then fails with `500`. If `ANTHROPIC_API_KEY`
 or `ANTHROPIC_MODEL` is missing, the server starts, but `/ask` returns `503`.
 
 `.env` is loaded from the project root, and values already set in the process
@@ -97,8 +99,8 @@ curl -X POST http://127.0.0.1:8000/ask \
 
 Interactive API docs are available at <http://127.0.0.1:8000/docs>.
 
-The first ingest downloads the sentence-transformers model named in
-`EMBEDDING_MODEL`, and the first `/ask` downloads the Detoxify weights.
+The first `/ingest` or `/ask` downloads the sentence-transformers model named
+in `EMBEDDING_MODEL`, and the first `/ask` downloads the Detoxify weights.
 
 > **Note:** everything in `data/docs/` is indexed, and the folder is **not**
 > git-ignored. Don't put private documents there, or ignore them locally
@@ -106,8 +108,8 @@ The first ingest downloads the sentence-transformers model named in
 
 If you change `EMBEDDING_MODEL`, or you have a `data/chroma/` folder created
 before this setting existed, delete `data/chroma/` and run `/ingest` again.
-Vectors from a different model have a different dimension and distance metric,
-so queries against them fail or return poor matches.
+Vectors from a different model aren't comparable, and older folders may use a
+different distance metric, so queries fail or return poor matches.
 
 ## API
 
