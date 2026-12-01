@@ -417,3 +417,10 @@ def test_ingest_endpoint_returns_not_found_for_missing_docs_directory(
 
     assert response.status_code == 404
     assert "Document directory does not exist" in response.json()["detail"]
+
+
+def test_openapi_documents_endpoint_status_codes():
+    paths = TestClient(api.app).get("/openapi.json").json()["paths"]
+
+    assert set(paths["/ingest"]["post"]["responses"]) == {"200", "404"}
+    assert set(paths["/ask"]["post"]["responses"]) == {"200", "422", "503"}

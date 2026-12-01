@@ -4,12 +4,18 @@ from contextlib import asynccontextmanager
 
 import chromadb
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel
 
 from .config import PROJECT_ROOT, Settings
 from .embeddings import SentenceTransformerEmbedder
 from .llm import AnthropicLLM, LLMConfigurationError
 from .pipeline import RAGPipeline
+from .spec import (
+    ASK_RESPONSES,
+    INGEST_RESPONSES,
+    AskRequest,
+    AskResponse,
+    IngestResponse,
+)
 from .utils import toxicity
 from .vectorstore import VectorStore
 
@@ -47,18 +53,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(title="Document Query App", version="0.1.0", lifespan=lifespan)
 
 
-class IngestResponse(BaseModel):
-    chunks_ingested: int
-
-
-class AskRequest(BaseModel):
-    question: str
-
-
-class AskResponse(BaseModel):
-    answer: str
-
-
 def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
@@ -67,7 +61,7 @@ def get_pipeline(request: Request) -> RAGPipeline:
     return request.app.state.pipeline
 
 
-@app.post("/ingest", response_model=IngestResponse)
+@app.post("/ingest", response_model=IngestResponse, responses=INGEST_RESPONSES)
 def ingest(pipeline: RAGPipeline = Depends(get_pipeline)) -> IngestResponse:
     logger.info("Ingesting documents from %s", DOCS_DIR)
     try:
@@ -78,16 +72,13 @@ def ingest(pipeline: RAGPipeline = Depends(get_pipeline)) -> IngestResponse:
     return IngestResponse(chunks_ingested=chunks_ingested)
 
 
-@app.post("/ask", response_model=AskResponse)
+@app.post("/ask", response_model=AskResponse, responses=ASK_RESPONSES)
 def ask(
     request: AskRequest,
     pipeline: RAGPipeline = Depends(get_pipeline),
     settings: Settings = Depends(get_settings),
 ) -> AskResponse:
-    question = request.question.strip()
-    if not question:
-        logger.error("Empty question received")
-        raise HTTPException(status_code=422, detail="Question must not be empty")
+    question = request.question
 
     try:
         if toxicity.check_toxicity(question, settings.toxicity_threshold):
