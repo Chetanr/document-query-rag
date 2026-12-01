@@ -41,7 +41,7 @@ in front of the LLM.
 
 ## Tech stack
 
-Python · FastAPI · ChromaDB · sentence-transformers · Anthropic API · Detoxify · pytest · Ruff
+Python · FastAPI · Pydantic v2 · ChromaDB · sentence-transformers · Anthropic API · Detoxify · pytest · Ruff
 
 ## Quick start
 
@@ -63,12 +63,12 @@ python -m pip install -e ".[dev]"
 cp .env.example .env        # then set ANTHROPIC_API_KEY
 ```
 
-| Variable             | Purpose                                      |
-|----------------------|----------------------------------------------|
-| `ANTHROPIC_API_KEY`  | Your Anthropic API key                       |
-| `ANTHROPIC_MODEL`    | Model ID used to generate answers            |
-| `TOP_K`              | Number of chunks to retrieve (example: `3`)  |
-| `TOXICITY_THRESHOLD` | Toxicity cutoff, 0–1 (example: `0.5`)        |
+| Variable             | Purpose                                                                            |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`  | Your Anthropic API key                                                             |
+| `ANTHROPIC_MODEL`    | Model ID used to generate answers                                                  |
+| `TOP_K`              | Number of chunks to retrieve (example: `3`)                                        |
+| `TOXICITY_THRESHOLD` | Toxicity cutoff, 0–1 (example: `0.5`)                                              |
 | `EMBEDDING_MODEL`    | sentence-transformers model ID (example: `sentence-transformers/all-MiniLM-L6-v2`) |
 
 All five variables are required. Settings are read and checked once, when the
@@ -111,16 +111,28 @@ so queries against them fail or return poor matches.
 
 ## API
 
-| Endpoint | Request body | Success | Errors |
-|---|---|---|---|
-| `POST /ingest` | none | `200 {"chunks_ingested": n}` | `404` document directory missing |
-| `POST /ask` | `{"question": "..."}` | `200 {"answer": "..."}` | `422` empty or toxic question · `503` missing API key or model |
+| Endpoint       | Request body          | Success                      | Errors                                                                                 |
+| -------------- | --------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| `POST /ingest` | none                  | `200 {"chunks_ingested": n}` | `404` document directory missing                                                       |
+| `POST /ask`    | `{"question": "..."}` | `200 {"answer": "..."}`      | `422` empty, too long (>2000 chars) or toxic question · `503` missing API key or model |
+
+Error bodies come in two shapes:
+
+- `404`, `503`, and `422` for a toxic question: `{"detail": "<message>"}`
+- `422` for an empty or too-long question (request validation):
+  `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}`
+
+Request and response schemas are Pydantic models in [`src/spec/`](src/spec/).
+FastAPI validates input against them and publishes them in the interactive docs
+at `http://127.0.0.1:8000/docs` (raw spec at `/openapi.json`), along with every
+status code above and its error body.
 
 ## Project layout
 
 ```
 src/
   api.py            FastAPI app, startup wiring (settings + pipeline), endpoints
+  spec/             Pydantic v2 request, response and error models
   config.py         Settings loaded and validated from .env / environment
   pipeline.py       RAGPipeline: ingest (load → chunk → embed → store) and ask
   loaders.py        Reads .md/.txt files from a directory
