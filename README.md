@@ -25,8 +25,12 @@ in front of the LLM.
 ```
 
 1. **Ingest:** `POST /ingest` reads every `.md` and `.txt` file under
-   `data/docs/` (recursively, as UTF-8). It splits each file into
-   1000-character chunks with a 100-character overlap, embeds each chunk with a
+   `data/docs/` (recursively, as UTF-8). It splits each file at its Markdown
+   headings into chunks of up to 800 characters, each starting with its heading
+   path (for example `Guide > Install`). Long sections are split between
+   paragraphs, and only a paragraph longer than the limit is cut by characters,
+   with a 100-character overlap. Files without headings, such as most `.txt`
+   files, are split between paragraphs. It embeds each chunk with a
    [sentence-transformers](https://www.sbert.net/) model, and stores the vectors
    in a persistent ChromaDB collection (`data/chroma/`, cosine distance).
    Each chunk's ID is derived from its file path and position, so re-ingesting
@@ -107,9 +111,11 @@ in `EMBEDDING_MODEL`, and the first `/ask` downloads the Detoxify weights.
 > (for example in `.git/info/exclude`).
 
 If you change `EMBEDDING_MODEL`, or you have a `data/chroma/` folder created
-before this setting existed, delete `data/chroma/` and run `/ingest` again.
-Vectors from a different model aren't comparable, and older folders may use a
-different distance metric, so queries fail or return poor matches.
+before this setting existed or before Markdown-aware chunking, delete
+`data/chroma/` and run `/ingest` again. Vectors from a different model aren't
+comparable, older folders may use a different distance metric, and chunks from
+the old fixed-size chunking would stay alongside the new ones, so queries fail
+or return poor or duplicate matches.
 
 ## API
 
@@ -138,7 +144,7 @@ src/
   config.py         Settings loaded and validated from .env / environment
   pipeline.py       RAGPipeline: ingest (load → chunk → embed → store) and ask
   loaders.py        Reads .md/.txt files from a directory
-  chunking.py       Fixed-size character chunking with overlap
+  chunking.py       Markdown-aware chunking (heading sections, paragraph packing)
   embeddings.py     Embedder interface and sentence-transformers implementation
   vectorstore.py    ChromaDB wrapper (upsert, query)
   llm.py            LLM interface and Anthropic implementation
