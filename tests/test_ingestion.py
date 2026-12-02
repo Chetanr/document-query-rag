@@ -245,6 +245,71 @@ def test_chunk_document_overlaps_adjacent_chunks():
     assert [chunk.index for chunk in chunks] == [0, 1]
 
 
+def test_chunk_document_splits_on_headings_with_heading_path_prefix():
+    text = (
+        "# Guide\n\nIntro text.\n\n"
+        "## Install\n\nRun the installer.\n\n"
+        "## Usage\n\nCall the API."
+    )
+
+    chunks = chunk_document("guide.md", text)
+
+    assert [chunk.text for chunk in chunks] == [
+        "Guide\n\nIntro text.",
+        "Guide > Install\n\nRun the installer.",
+        "Guide > Usage\n\nCall the API.",
+    ]
+    assert [chunk.index for chunk in chunks] == [0, 1, 2]
+
+
+def test_chunk_document_nests_headings_and_strips_emphasis():
+    text = (
+        "# **Top**\n"
+        "## A\n### A1\n\nDeep text.\n"
+        "## __B__ ##\n\nB text.\n"
+        "# Other\n\nOther text."
+    )
+
+    chunks = chunk_document("guide.md", text)
+
+    assert [chunk.text for chunk in chunks] == [
+        "Top > A > A1\n\nDeep text.",
+        "Top > B\n\nB text.",
+        "Other\n\nOther text.",
+    ]
+
+
+def test_chunk_document_ignores_hashes_inside_code_fences():
+    text = "# Script\n\n```bash\n# not a heading\necho hi\n```"
+
+    chunks = chunk_document("guide.md", text)
+
+    assert [chunk.text for chunk in chunks] == [
+        "Script\n\n```bash\n# not a heading\necho hi\n```"
+    ]
+
+
+def test_chunk_document_keeps_preamble_without_prefix():
+    chunks = chunk_document("guide.md", "Preamble.\n\n# Heading\n\nBody.")
+
+    assert [chunk.text for chunk in chunks] == [
+        "Preamble.",
+        "Heading\n\nBody.",
+    ]
+
+
+def test_chunk_document_splits_long_sections_on_paragraphs_then_characters():
+    paragraphs = ["a" * 20, "b" * 20, "c" * 70]
+    text = "# H\n\n" + "\n\n".join(paragraphs)
+
+    chunks = chunk_document("guide.md", text, chunk_size=50, overlap=5)
+
+    assert chunks[0].text == "H\n\n" + "a" * 20 + "\n\n" + "b" * 20
+    assert all(chunk.text.startswith("H\n\n") for chunk in chunks)
+    assert all(len(chunk.text) <= 50 for chunk in chunks)
+    assert "".join(c.text[3:] for c in chunks[1:]).count("c") >= 70
+
+
 def test_pipeline_ingests_chunks_with_embedder_embeddings(tmp_path: Path):
     (tmp_path / "guide.md").write_text("A document.", encoding="utf-8")
     store = RecordingStore()
