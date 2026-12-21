@@ -7,9 +7,9 @@ from fastapi.testclient import TestClient
 from src import api
 from src.chunking import Chunk, chunk_document
 from src.config import Settings, SettingsError
-from src.llm import AnthropicLLM, LLMConfigurationError
+from src.llm import AnthropicLLM, GeneratedAnswer, LLMConfigurationError
 from src.loaders import load_documents
-from src.pipeline import RAGPipeline
+from src.pipeline import AskResult, RAGPipeline
 from src.vectorstore import VectorStore
 
 
@@ -31,14 +31,16 @@ def test_anthropic_llm_uses_configured_model_and_returns_text(
     monkeypatch.setattr("src.llm.Anthropic", lambda api_key: client)
     llm = AnthropicLLM(model="configured-model-id", api_key="test-key")
 
-    answer = llm.generate(system="System", user="Question")
+    answer = llm.generate(system="System", question="Question", documents=[])
 
-    assert answer == "A generated answer."
+    assert answer == GeneratedAnswer(text="A generated answer.", citations=[])
     assert messages.arguments == {
         "model": "configured-model-id",
-        "max_tokens": 1024,
+        "max_tokens": 4096,
         "system": "System",
-        "messages": [{"role": "user", "content": "Question"}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Question"}]}
+        ],
     }
 
 
@@ -46,7 +48,7 @@ def test_anthropic_llm_requires_model_configuration():
     llm = AnthropicLLM(model=None, api_key="test-key")
 
     with pytest.raises(LLMConfigurationError, match="ANTHROPIC_MODEL"):
-        llm.generate(system="System", user="Question")
+        llm.generate(system="System", question="Question", documents=[])
 
 
 def test_api_data_directories_are_under_project_root():
@@ -157,8 +159,8 @@ def test_anthropic_llm_reuses_client_across_calls(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("src.llm.Anthropic", fake_anthropic)
     llm = AnthropicLLM(model="model-id", api_key="test-key")
 
-    llm.generate(system="System", user="One")
-    llm.generate(system="System", user="Two")
+    llm.generate(system="System", question="One", documents=[])
+    llm.generate(system="System", question="Two", documents=[])
 
     assert created == ["test-key"]
 
@@ -192,14 +194,16 @@ class RecordingStore:
 
 
 class RecordingLLM:
-    def __init__(self, answer="A grounded answer."):
-        self.answer = answer
+    def __init__(self, answer="A grounded answer.", citations=None):
+        self.answer = GeneratedAnswer(text=answer, citations=citations or [])
         self.system = None
-        self.user = None
+        self.question = None
+        self.documents = None
 
-    def generate(self, system, user):
+    def generate(self, system, question, documents):
         self.system = system
-        self.user = user
+        self.question = question
+        self.documents = documents
         return self.answer
 
 
@@ -332,7 +336,7 @@ def test_vector_store_upserts_stable_ids_and_metadata():
     assert collection.upsert_args is not None
     assert collection.upsert_args["documents"] == ["A document."]
     assert collection.upsert_args["metadatas"] == [
-        {"source": "guide.md", "chunk_index": "0"}
+        {"source": "guide.md", "chunk_index": "0", "section": ""}
     ]
     assert len(collection.upsert_args["ids"][0]) == 64
     assert collection.upsert_args["embeddings"] == [[0.1, 0.2]]
@@ -358,15 +362,15 @@ def test_pipeline_asks_llm_with_top_three_retrieved_chunks():
     llm = RecordingLLM()
     pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=llm, top_k=3)
 
-    answer = pipeline.ask("What does the document say?")
+    result = pipeline.ask("What does the document say?")
 
-    assert answer == "A grounded answer."
+    assert result == AskResult(answer="A grounded answer.", citations=[])
     assert store.query_text == "What does the document say?"
     assert store.query_k == 3
     assert store.query_embedding == [0.1, 0.2]
-    assert "Relevant text." in llm.user
-    assert "What does the document say?" in llm.user
-    assert "using only the supplied document context" in llm.system
+    assert llm.documents == store.query_results
+    assert llm.question == "What does the document say?"
+    assert "using only the supplied documents" in llm.system
 
 
 def test_ingest_endpoint_persists_docs_and_returns_chunk_count(
@@ -408,7 +412,7 @@ def test_ask_endpoint_returns_answer_from_pipeline(
     )
 
     assert response.status_code == 200
-    assert response.json() == {"answer": "The answer is 42."}
+    assert response.json() == {"answer": "The answer is 42.", "citations": []}
     assert store.query_k == 3
 
 
@@ -430,7 +434,7 @@ def test_ask_endpoint_rejects_toxic_question_without_retrieval_or_generation(
     assert response.json()["detail"] == "Question contains toxic content"
     assert toxicity_stub.calls == [("toxic text", 0.5)]
     assert store.query_text is None
-    assert llm.user is None
+    assert llm.question is None
 
 
 def test_ask_endpoint_rejects_empty_question(

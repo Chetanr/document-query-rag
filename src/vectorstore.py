@@ -40,7 +40,11 @@ class VectorStore:
         ]
         documents = [chunk.text for chunk in chunks]
         metadatas = [
-            {"source": chunk.source, "chunk_index": str(chunk.index)}
+            {
+                "source": chunk.source,
+                "chunk_index": str(chunk.index),
+                "section": chunk.section,
+            }
             for chunk in chunks
         ]
         self.collection.upsert(
@@ -80,6 +84,8 @@ class VectorStore:
                     text=document,
                     source=metadata["source"],
                     index=int(metadata["chunk_index"]),
+                    # Chunks ingested before sections were stored have none.
+                    section=metadata.get("section", ""),
                 )
             )
         return chunks

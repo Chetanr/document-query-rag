@@ -14,6 +14,7 @@ class Chunk:
     text: str
     source: str
     index: int
+    section: str = ""
 
 
 def chunk_document(
@@ -36,13 +37,16 @@ def chunk_document(
         logger.error("Invalid overlap value. Must be between zero and chunk_size.")
         raise ValueError("overlap must be between zero and chunk_size")
 
-    texts = []
+    pieces: list[tuple[str, str]] = []
     for path, body in _sections(text):
         prefix = " > ".join(path)
-        texts.extend(_split_section(prefix, body, chunk_size, overlap))
+        pieces.extend(
+            (prefix, piece)
+            for piece in _split_section(prefix, body, chunk_size, overlap)
+        )
     return [
-        Chunk(text=chunk_text, source=source, index=index)
-        for index, chunk_text in enumerate(texts)
+        Chunk(text=chunk_text, source=source, index=index, section=section)
+        for index, (section, chunk_text) in enumerate(pieces)
     ]
 
 

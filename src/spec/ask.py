@@ -19,5 +19,27 @@ class AskRequest(BaseModel):
         return value
 
 
+class Citation(BaseModel):
+    id: int = Field(..., description="Number of the matching [n] marker in the answer")
+    source: str = Field(
+        ..., description="Document path relative to data/docs", examples=["sample.md"]
+    )
+    section: str = Field(
+        ...,
+        description="Heading path of the cited chunk; empty if the document has none",
+        examples=["Guide > Install"],
+    )
+    chunk_index: int = Field(..., description="Position of the chunk in its document")
+    quote: str = Field(..., description="Exact text quoted from the chunk")
+
+
 class AskResponse(BaseModel):
-    answer: str = Field(..., description="Answer generated from the retrieved documents")
+    answer: str = Field(
+        ...,
+        description="Answer generated from the retrieved documents, with [n] "
+        "markers pointing to entries in citations",
+    )
+    citations: list[Citation] = Field(
+        default_factory=list,
+        description="Sources quoted in the answer, in marker order",
+    )

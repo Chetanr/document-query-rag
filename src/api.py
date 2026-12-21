@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 
 import chromadb
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -14,6 +15,7 @@ from .spec import (
     INGEST_RESPONSES,
     AskRequest,
     AskResponse,
+    Citation,
     IngestResponse,
 )
 from .utils import toxicity
@@ -86,7 +88,11 @@ def ask(
             raise HTTPException(
                 status_code=422, detail="Question contains toxic content"
             )
-        return AskResponse(answer=pipeline.ask(question))
+        result = pipeline.ask(question)
+        return AskResponse(
+            answer=result.answer,
+            citations=[Citation(**asdict(citation)) for citation in result.citations],
+        )
     except LLMConfigurationError as error:
         logger.error("LLM configuration error occurred: %s", error)
         raise HTTPException(status_code=503, detail=str(error)) from error
