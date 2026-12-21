@@ -90,9 +90,10 @@ def parse_cited_answer(content: list[Any]) -> GeneratedAnswer:
 
 
 class AnthropicLLM(LLM):
-    def __init__(self, model: str | None, api_key: str | None):
+    def __init__(self, model: str | None, api_key: str | None, max_tokens: int):
         self.model = model
         self.api_key = api_key
+        self.max_tokens = max_tokens
         self._client: Anthropic | None = None
 
     def _get_client(self) -> Anthropic:
@@ -111,7 +112,7 @@ class AnthropicLLM(LLM):
 
         response = self._get_client().messages.create(
             model=self.model,
-            max_tokens=4096,
+            max_tokens=self.max_tokens,
             system=system,
             messages=[
                 {"role": "user", "content": build_user_content(question, documents)}

@@ -3,6 +3,14 @@ import pytest
 from src.utils import toxicity
 
 
+class FakeModel:
+    def __init__(self, score: float):
+        self.score = score
+
+    def predict(self, text: str) -> dict[str, float]:
+        return {"toxicity": self.score}
+
+
 @pytest.mark.parametrize(
     ("score", "expected"),
     [(0.49, False), (0.5, True), (0.9, True)],
@@ -12,22 +20,27 @@ def test_check_toxicity_uses_toxicity_score(
     score: float,
     expected: bool,
 ):
-    class FakeModel:
-        def predict(self, text: str) -> dict[str, float]:
-            assert text == "sample text"
-            return {"toxicity": score}
+    monkeypatch.setattr(toxicity, "_load_model", lambda model_name: FakeModel(score))
 
-    monkeypatch.setattr(toxicity, "_load_model", lambda: FakeModel())
-
-    assert toxicity.check_toxicity("sample text", 0.5) is expected
+    assert toxicity.check_toxicity("sample text", 0.5, "original") is expected
 
 
 def test_check_toxicity_respects_custom_threshold(monkeypatch: pytest.MonkeyPatch):
-    class FakeModel:
-        def predict(self, text: str) -> dict[str, float]:
-            return {"toxicity": 0.7}
+    monkeypatch.setattr(toxicity, "_load_model", lambda model_name: FakeModel(0.7))
 
-    monkeypatch.setattr(toxicity, "_load_model", lambda: FakeModel())
+    assert toxicity.check_toxicity("x", 0.8, "original") is False
+    assert toxicity.check_toxicity("x", 0.6, "original") is True
 
-    assert toxicity.check_toxicity("x", 0.8) is False
-    assert toxicity.check_toxicity("x", 0.6) is True
+
+def test_check_toxicity_loads_the_configured_model(monkeypatch: pytest.MonkeyPatch):
+    loaded = []
+
+    def fake_load_model(model_name: str) -> FakeModel:
+        loaded.append(model_name)
+        return FakeModel(0.1)
+
+    monkeypatch.setattr(toxicity, "_load_model", fake_load_model)
+
+    toxicity.check_toxicity("x", 0.5, "multilingual")
+
+    assert loaded == ["multilingual"]

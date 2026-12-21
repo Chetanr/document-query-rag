@@ -38,8 +38,11 @@ def build_pipeline(settings: Settings) -> RAGPipeline:
         llm=AnthropicLLM(
             model=settings.anthropic_model,
             api_key=settings.anthropic_api_key,
+            max_tokens=settings.anthropic_max_tokens,
         ),
         top_k=settings.top_k,
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
     )
 
 
@@ -81,9 +84,19 @@ def ask(
     settings: Settings = Depends(get_settings),
 ) -> AskResponse:
     question = request.question
+    # Checked before the toxicity model so oversized input never reaches it.
+    if len(question) > settings.max_question_length:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Question must be at most {settings.max_question_length} characters"
+            ),
+        )
 
     try:
-        if toxicity.check_toxicity(question, settings.toxicity_threshold):
+        if toxicity.check_toxicity(
+            question, settings.toxicity_threshold, settings.toxicity_model
+        ):
             logger.warning("Toxic content detected in question; request rejected")
             raise HTTPException(
                 status_code=422, detail="Question contains toxic content"

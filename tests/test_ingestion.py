@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,14 +30,14 @@ def test_anthropic_llm_uses_configured_model_and_returns_text(
     messages = RecordingMessages()
     client = SimpleNamespace(messages=messages)
     monkeypatch.setattr("src.llm.Anthropic", lambda api_key: client)
-    llm = AnthropicLLM(model="configured-model-id", api_key="test-key")
+    llm = AnthropicLLM(model="configured-model-id", api_key="test-key", max_tokens=1234)
 
     answer = llm.generate(system="System", question="Question", documents=[])
 
     assert answer == GeneratedAnswer(text="A generated answer.", citations=[])
     assert messages.arguments == {
         "model": "configured-model-id",
-        "max_tokens": 4096,
+        "max_tokens": 1234,
         "system": "System",
         "messages": [
             {"role": "user", "content": [{"type": "text", "text": "Question"}]}
@@ -45,7 +46,7 @@ def test_anthropic_llm_uses_configured_model_and_returns_text(
 
 
 def test_anthropic_llm_requires_model_configuration():
-    llm = AnthropicLLM(model=None, api_key="test-key")
+    llm = AnthropicLLM(model=None, api_key="test-key", max_tokens=4096)
 
     with pytest.raises(LLMConfigurationError, match="ANTHROPIC_MODEL"):
         llm.generate(system="System", question="Question", documents=[])
@@ -59,18 +60,18 @@ def test_api_data_directories_are_under_project_root():
     assert api.CHROMA_DIR == project_root / "data" / "chroma"
 
 
-def test_pipeline_uses_configured_anthropic_model(
+def test_pipeline_uses_configured_settings(
     monkeypatch: pytest.MonkeyPatch,
+    valid_env,
 ):
     class RecordingClient:
         def get_or_create_collection(self, name, metadata=None):
             return RecordingCollection()
 
     monkeypatch.setenv("ANTHROPIC_MODEL", "configured-model-id")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setenv("TOP_K", "3")
-    monkeypatch.setenv("TOXICITY_THRESHOLD", "0.5")
-    monkeypatch.setenv("EMBEDDING_MODEL", "test-embedding-model")
+    monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "1234")
+    monkeypatch.setenv("CHUNK_SIZE", "500")
+    monkeypatch.setenv("CHUNK_OVERLAP", "50")
     monkeypatch.setattr(
         api.chromadb, "PersistentClient", lambda path: RecordingClient()
     )
@@ -80,25 +81,78 @@ def test_pipeline_uses_configured_anthropic_model(
     assert isinstance(pipeline.llm, AnthropicLLM)
     assert pipeline.llm.model == "configured-model-id"
     assert pipeline.llm.api_key == "test-key"
+    assert pipeline.llm.max_tokens == 1234
     assert pipeline.top_k == 3
+    assert pipeline.chunk_size == 500
+    assert pipeline.chunk_overlap == 50
 
 
-def test_pipeline_requires_top_k_configuration(
-    monkeypatch: pytest.MonkeyPatch,
+def test_settings_load_every_required_variable(valid_env):
+    settings = Settings.from_env()
+
+    assert settings.chunk_size == 800
+    assert settings.chunk_overlap == 100
+    assert settings.anthropic_max_tokens == 4096
+    assert settings.max_question_length == 2000
+    assert settings.toxicity_model == "test-toxicity-model"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TOP_K",
+        "TOXICITY_THRESHOLD",
+        "TOXICITY_MODEL",
+        "EMBEDDING_MODEL",
+        "CHUNK_SIZE",
+        "CHUNK_OVERLAP",
+        "MAX_QUESTION_LENGTH",
+        "ANTHROPIC_MAX_TOKENS",
+    ],
+)
+def test_settings_require_variable(
+    monkeypatch: pytest.MonkeyPatch, valid_env, name: str
 ):
-    monkeypatch.delenv("TOP_K", raising=False)
+    monkeypatch.delenv(name)
 
-    with pytest.raises(SettingsError, match="Set TOP_K in the .env file"):
+    with pytest.raises(SettingsError, match=f"Set {name} in the .env file"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    "name", ["CHUNK_SIZE", "MAX_QUESTION_LENGTH", "ANTHROPIC_MAX_TOKENS"]
+)
+@pytest.mark.parametrize("value", ["invalid", "0", "-1"])
+def test_settings_reject_non_positive_integers(
+    monkeypatch: pytest.MonkeyPatch, valid_env, name: str, value: str
+):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(SettingsError, match=f"{name} must be a positive integer"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("overlap", ["invalid", "-1", "800", "900"])
+def test_settings_reject_chunk_overlap_outside_chunk_size(
+    monkeypatch: pytest.MonkeyPatch, valid_env, overlap: str
+):
+    monkeypatch.setenv("CHUNK_SIZE", "800")
+    monkeypatch.setenv("CHUNK_OVERLAP", overlap)
+
+    with pytest.raises(
+        SettingsError,
+        match="CHUNK_OVERLAP must be at least 0 and less than CHUNK_SIZE",
+    ):
         Settings.from_env()
 
 
 @pytest.mark.parametrize("top_k", ["invalid", "0", "-1"])
 def test_pipeline_rejects_invalid_top_k_configuration(
     monkeypatch: pytest.MonkeyPatch,
+    valid_env,
     top_k: str,
 ):
     monkeypatch.setenv("TOP_K", top_k)
-    monkeypatch.setenv("TOXICITY_THRESHOLD", "0.5")
 
     with pytest.raises(SettingsError, match="TOP_K must be a positive integer"):
         Settings.from_env()
@@ -106,8 +160,9 @@ def test_pipeline_rejects_invalid_top_k_configuration(
 
 def test_app_startup_fails_fast_on_invalid_settings(
     monkeypatch: pytest.MonkeyPatch,
+    valid_env,
 ):
-    monkeypatch.delenv("TOP_K", raising=False)
+    monkeypatch.delenv("TOP_K")
 
     with (
         pytest.raises(SettingsError, match="Set TOP_K in the .env file"),
@@ -119,10 +174,8 @@ def test_app_startup_fails_fast_on_invalid_settings(
 def test_pipeline_is_built_once_at_startup_and_shared_across_requests(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    valid_env,
 ):
-    monkeypatch.setenv("TOP_K", "3")
-    monkeypatch.setenv("TOXICITY_THRESHOLD", "0.5")
-    monkeypatch.setenv("EMBEDDING_MODEL", "test-embedding-model")
     (tmp_path / "guide.md").write_text("A document.", encoding="utf-8")
     monkeypatch.setattr(api, "DOCS_DIR", tmp_path)
     # Use the real lifespan settings rather than the conftest override.
@@ -133,7 +186,12 @@ def test_pipeline_is_built_once_at_startup_and_shared_across_requests(
     def fake_build_pipeline(settings):
         builds.append(settings)
         return RAGPipeline(
-            embedder=FakeEmbedder(), store=RecordingStore(), llm=None, top_k=3
+            embedder=FakeEmbedder(),
+            store=RecordingStore(),
+            llm=None,
+            top_k=3,
+            chunk_size=800,
+            chunk_overlap=100,
         )
 
     monkeypatch.setattr(api, "build_pipeline", fake_build_pipeline)
@@ -157,7 +215,7 @@ def test_anthropic_llm_reuses_client_across_calls(monkeypatch: pytest.MonkeyPatc
         )
 
     monkeypatch.setattr("src.llm.Anthropic", fake_anthropic)
-    llm = AnthropicLLM(model="model-id", api_key="test-key")
+    llm = AnthropicLLM(model="model-id", api_key="test-key", max_tokens=4096)
 
     llm.generate(system="System", question="One", documents=[])
     llm.generate(system="System", question="Two", documents=[])
@@ -256,7 +314,7 @@ def test_chunk_document_splits_on_headings_with_heading_path_prefix():
         "## Usage\n\nCall the API."
     )
 
-    chunks = chunk_document("guide.md", text)
+    chunks = chunk_document("guide.md", text, chunk_size=800, overlap=100)
 
     assert [chunk.text for chunk in chunks] == [
         "Guide\n\nIntro text.",
@@ -274,7 +332,7 @@ def test_chunk_document_nests_headings_and_strips_emphasis():
         "# Other\n\nOther text."
     )
 
-    chunks = chunk_document("guide.md", text)
+    chunks = chunk_document("guide.md", text, chunk_size=800, overlap=100)
 
     assert [chunk.text for chunk in chunks] == [
         "Top > A > A1\n\nDeep text.",
@@ -286,7 +344,7 @@ def test_chunk_document_nests_headings_and_strips_emphasis():
 def test_chunk_document_ignores_hashes_inside_code_fences():
     text = "# Script\n\n```bash\n# not a heading\necho hi\n```"
 
-    chunks = chunk_document("guide.md", text)
+    chunks = chunk_document("guide.md", text, chunk_size=800, overlap=100)
 
     assert [chunk.text for chunk in chunks] == [
         "Script\n\n```bash\n# not a heading\necho hi\n```"
@@ -294,7 +352,9 @@ def test_chunk_document_ignores_hashes_inside_code_fences():
 
 
 def test_chunk_document_keeps_preamble_without_prefix():
-    chunks = chunk_document("guide.md", "Preamble.\n\n# Heading\n\nBody.")
+    chunks = chunk_document(
+        "guide.md", "Preamble.\n\n# Heading\n\nBody.", chunk_size=800, overlap=100
+    )
 
     assert [chunk.text for chunk in chunks] == [
         "Preamble.",
@@ -317,19 +377,28 @@ def test_chunk_document_splits_long_sections_on_paragraphs_then_characters():
 def test_pipeline_ingests_chunks_with_embedder_embeddings(tmp_path: Path):
     (tmp_path / "guide.md").write_text("A document.", encoding="utf-8")
     store = RecordingStore()
-    pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=None, top_k=3)
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=None,
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
 
     count = pipeline.ingest(str(tmp_path))
 
     assert count == 1
-    assert store.chunks == [Chunk(text="A document.", source="guide.md", index=0)]
+    assert store.chunks == [
+        Chunk(text="A document.", source="guide.md", index=0, section="")
+    ]
     assert store.embeddings == [[0.1, 0.2]]
 
 
 def test_vector_store_upserts_stable_ids_and_metadata():
     collection = RecordingCollection()
     store = VectorStore(collection)
-    chunks = [Chunk(text="A document.", source="guide.md", index=0)]
+    chunks = [Chunk(text="A document.", source="guide.md", index=0, section="")]
 
     store.upsert(chunks, [[0.1, 0.2]])
 
@@ -353,14 +422,23 @@ def test_vector_store_queries_with_provided_embedding():
         "n_results": 3,
         "include": ["documents", "metadatas"],
     }
-    assert chunks == [Chunk(text="A document.", source="guide.md", index=0)]
+    assert chunks == [Chunk(text="A document.", source="guide.md", index=0, section="")]
 
 
 def test_pipeline_asks_llm_with_top_three_retrieved_chunks():
     store = RecordingStore()
-    store.query_results = [Chunk(text="Relevant text.", source="guide.md", index=2)]
+    store.query_results = [
+        Chunk(text="Relevant text.", source="guide.md", index=2, section="")
+    ]
     llm = RecordingLLM()
-    pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=llm, top_k=3)
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=llm,
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
 
     result = pipeline.ask("What does the document say?")
 
@@ -379,7 +457,14 @@ def test_ingest_endpoint_persists_docs_and_returns_chunk_count(
 ):
     (tmp_path / "guide.md").write_text("A document.", encoding="utf-8")
     store = RecordingStore()
-    pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=None, top_k=3)
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=None,
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
     monkeypatch.setattr(api, "DOCS_DIR", tmp_path)
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
@@ -396,12 +481,16 @@ def test_ask_endpoint_returns_answer_from_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ):
     store = RecordingStore()
-    store.query_results = [Chunk(text="The answer is 42.", source="guide.md", index=0)]
+    store.query_results = [
+        Chunk(text="The answer is 42.", source="guide.md", index=0, section="")
+    ]
     pipeline = RAGPipeline(
         embedder=FakeEmbedder(),
         store=store,
         llm=RecordingLLM("The answer is 42."),
         top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
     )
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
@@ -423,7 +512,14 @@ def test_ask_endpoint_rejects_toxic_question_without_retrieval_or_generation(
     toxicity_stub.result = True
     store = RecordingStore()
     llm = RecordingLLM()
-    pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=llm, top_k=3)
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=llm,
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
     )
@@ -432,16 +528,53 @@ def test_ask_endpoint_rejects_toxic_question_without_retrieval_or_generation(
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Question contains toxic content"
-    assert toxicity_stub.calls == [("toxic text", 0.5)]
+    assert toxicity_stub.calls == [("toxic text", 0.5, "test-toxicity-model")]
     assert store.query_text is None
     assert llm.question is None
+
+
+def test_ask_endpoint_rejects_question_over_configured_length_before_toxicity(
+    monkeypatch: pytest.MonkeyPatch,
+    test_settings: Settings,
+    toxicity_stub,
+):
+    short_limit = replace(test_settings, max_question_length=10)
+    monkeypatch.setitem(
+        api.app.dependency_overrides, api.get_settings, lambda: short_limit
+    )
+    store = RecordingStore()
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=RecordingLLM(),
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
+    monkeypatch.setitem(
+        api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
+    )
+    client = TestClient(api.app)
+
+    too_long = client.post("/ask", json={"question": "x" * 11})
+    at_limit = client.post("/ask", json={"question": "x" * 10})
+
+    assert too_long.status_code == 422
+    assert too_long.json() == {"detail": "Question must be at most 10 characters"}
+    assert at_limit.status_code == 200
+    assert toxicity_stub.calls == [("x" * 10, 0.5, "test-toxicity-model")]
 
 
 def test_ask_endpoint_rejects_empty_question(
     monkeypatch: pytest.MonkeyPatch,
 ):
     pipeline = RAGPipeline(
-        embedder=FakeEmbedder(), store=RecordingStore(), llm=RecordingLLM(), top_k=3
+        embedder=FakeEmbedder(),
+        store=RecordingStore(),
+        llm=RecordingLLM(),
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
     )
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
@@ -458,8 +591,10 @@ def test_ask_endpoint_reports_missing_anthropic_api_key(
     pipeline = RAGPipeline(
         embedder=FakeEmbedder(),
         store=RecordingStore(),
-        llm=AnthropicLLM(model="claude-sonnet-5-5", api_key=None),
+        llm=AnthropicLLM(model="claude-sonnet-5-5", api_key=None, max_tokens=4096),
         top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
     )
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
@@ -476,7 +611,14 @@ def test_ingest_endpoint_returns_not_found_for_missing_docs_directory(
     monkeypatch: pytest.MonkeyPatch,
 ):
     store = RecordingStore()
-    pipeline = RAGPipeline(embedder=FakeEmbedder(), store=store, llm=None, top_k=3)
+    pipeline = RAGPipeline(
+        embedder=FakeEmbedder(),
+        store=store,
+        llm=None,
+        top_k=3,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
     monkeypatch.setattr(api, "DOCS_DIR", tmp_path / "missing")
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline

@@ -36,6 +36,8 @@ class RAGPipeline:
         store: VectorStore,
         llm: LLM | None,
         top_k: int,
+        chunk_size: int,
+        chunk_overlap: int,
     ):
         if top_k <= 0:
             logger.error("Invalid top_k value. Must be greater than zero.")
@@ -44,6 +46,8 @@ class RAGPipeline:
         self.store = store
         self.llm = llm
         self.top_k = top_k
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
 
     def ingest(self, directory: str) -> int:
         """load -> chunk -> embed -> store"""
@@ -51,7 +55,12 @@ class RAGPipeline:
         chunks = [
             chunk
             for document in documents
-            for chunk in chunk_document(document.source, document.text)
+            for chunk in chunk_document(
+                document.source,
+                document.text,
+                chunk_size=self.chunk_size,
+                overlap=self.chunk_overlap,
+            )
         ]
         if not chunks:
             return 0

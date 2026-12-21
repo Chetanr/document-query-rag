@@ -57,14 +57,14 @@ CHUNKS = [
         index=1,
         section="Guide > Install",
     ),
-    Chunk(text="Plain notes.", source="notes.txt", index=0),
+    Chunk(text="Plain notes.", source="notes.txt", index=0, section=""),
 ]
 
 
 def test_chunk_document_records_heading_path_as_section():
     text = "Preamble.\n\n# Guide\n\nIntro.\n\n## Install\n\nRun pip."
 
-    chunks = chunk_document("guide.md", text)
+    chunks = chunk_document("guide.md", text, chunk_size=800, overlap=100)
 
     assert [chunk.section for chunk in chunks] == ["", "Guide", "Guide > Install"]
 
@@ -125,7 +125,7 @@ def test_anthropic_llm_sends_citable_documents_and_marks_cited_passages(
         lambda api_key: SimpleNamespace(messages=SimpleNamespace(create=create)),
     )
 
-    answer = AnthropicLLM(model="m", api_key="k").generate(
+    answer = AnthropicLLM(model="m", api_key="k", max_tokens=4096).generate(
         system="S", question="How do I install?", documents=CHUNKS
     )
 
@@ -169,7 +169,14 @@ def test_pipeline_maps_citations_to_chunk_sources_and_drops_unknown_indexes():
             ],
         )
     )
-    pipeline = RAGPipeline(FakeEmbedder(), FixedStore(CHUNKS), llm, top_k=2)
+    pipeline = RAGPipeline(
+        FakeEmbedder(),
+        FixedStore(CHUNKS),
+        llm,
+        top_k=2,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
 
     result = pipeline.ask("How?")
 
@@ -185,7 +192,14 @@ def test_ask_endpoint_returns_citations(monkeypatch: pytest.MonkeyPatch):
     llm = FixedLLM(
         GeneratedAnswer(text="Run pip [1].", citations=[Citation(0, "Run pip.")])
     )
-    pipeline = RAGPipeline(FakeEmbedder(), FixedStore(CHUNKS), llm, top_k=2)
+    pipeline = RAGPipeline(
+        FakeEmbedder(),
+        FixedStore(CHUNKS),
+        llm,
+        top_k=2,
+        chunk_size=800,
+        chunk_overlap=100,
+    )
     monkeypatch.setitem(
         api.app.dependency_overrides, api.get_pipeline, lambda: pipeline
     )

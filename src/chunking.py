@@ -14,14 +14,14 @@ class Chunk:
     text: str
     source: str
     index: int
-    section: str = ""
+    section: str
 
 
 def chunk_document(
     source: str,
     text: str,
-    chunk_size: int = 800,
-    overlap: int = 100,
+    chunk_size: int,
+    overlap: int,
 ) -> list[Chunk]:
     """Split a Markdown (or plain text) document into heading-aware chunks.
 

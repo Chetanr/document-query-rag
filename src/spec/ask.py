@@ -5,8 +5,12 @@ class AskRequest(BaseModel):
     question: str = Field(
         ...,
         min_length=1,
-        max_length=2000,
-        description="Question to answer from the ingested documents",
+        # The maximum length comes from MAX_QUESTION_LENGTH and is checked in
+        # the endpoint, because a Field limit is fixed at import time.
+        description=(
+            "Question to answer from the ingested documents, at most "
+            "MAX_QUESTION_LENGTH characters"
+        ),
         examples=["What does the sample document cover?"],
     )
 
