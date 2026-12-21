@@ -19,29 +19,38 @@ in front of the LLM.
  ChromaDB (vectors)  ◄── top-K nearest chunks retrieval
                                               │
                                    Claude answers using only
-                                   the retrieved context
+                                   the retrieved chunks, citing them
                                               │
-                                          {"answer": ...}
+                                 {"answer": ..., "citations": [...]}
 ```
 
 1. **Ingest:** `POST /ingest` reads every `.md` and `.txt` file under
    `data/docs/` (recursively, as UTF-8). It splits each file at its Markdown
-   headings into chunks of up to 800 characters, each starting with its heading
-   path (for example `Guide > Install`). Long sections are split between
+   headings into chunks of up to `CHUNK_SIZE` characters, each starting with its
+   heading path (for example `Guide > Install`). Long sections are split between
    paragraphs, and only a paragraph longer than the limit is cut by characters,
-   with a 100-character overlap. Files without headings, such as most `.txt`
+   with a `CHUNK_OVERLAP`-character overlap. Files without headings, such as most `.txt`
    files, are split between paragraphs. It embeds each chunk with a
    [sentence-transformers](https://www.sbert.net/) model, and stores the vectors
    in a persistent ChromaDB collection (`data/chroma/`, cosine distance).
    Each chunk's ID is derived from its file path and position, so re-ingesting
    overwrites existing chunks in place (see [Limitations](#limitations-and-roadmap)).
-2. **Screen:** `POST /ask` first scores the question with
-   [Detoxify](https://github.com/unitaryai/detoxify). A score at or above
+2. **Screen:** `POST /ask` rejects a question longer than `MAX_QUESTION_LENGTH`
+   characters with HTTP `422`, then scores it with the
+   [Detoxify](https://github.com/unitaryai/detoxify) model named in
+   `TOXICITY_MODEL`. A score at or above
    `TOXICITY_THRESHOLD` (`0.5` in `.env.example`) is rejected with HTTP `422`,
    and nothing reaches retrieval or the LLM.
 3. **Retrieve:** the question is embedded with the same model, and ChromaDB
    returns the `TOP_K` nearest chunks.
-4. **Generate:** Anthropic Claude answers using only those chunks as context.
+4. **Generate:** Anthropic Claude answers using only those chunks. Each chunk is
+   sent as a document with
+   [citations](https://platform.claude.com/docs/en/build-with-claude/citations)
+   enabled, so Claude quotes the exact passages it relied on. The answer gets a
+   `[n]` marker after each cited passage, and `citations[n-1]` gives that
+   passage's file, heading path (`section`), chunk index and exact quote.
+   Repeated quotes of the same passage share a number. An answer the documents
+   can't support comes back with an empty `citations` list.
 
 ## Tech stack
 
@@ -67,20 +76,31 @@ python -m pip install -e ".[dev]"
 cp .env.example .env        # then set ANTHROPIC_API_KEY
 ```
 
-| Variable             | Purpose                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`  | Your Anthropic API key                                                             |
-| `ANTHROPIC_MODEL`    | Model ID used to generate answers                                                  |
-| `TOP_K`              | Number of chunks to retrieve (example: `3`)                                        |
-| `TOXICITY_THRESHOLD` | Toxicity cutoff, 0–1 (example: `0.5`)                                              |
-| `EMBEDDING_MODEL`    | sentence-transformers model ID (example: `sentence-transformers/all-MiniLM-L6-v2`) |
+| Variable               | Purpose                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`    | Your Anthropic API key                                                             |
+| `ANTHROPIC_MODEL`      | Model ID used to generate answers                                                  |
+| `ANTHROPIC_MAX_TOKENS` | Maximum tokens Claude may generate per answer (example: `4096`)                    |
+| `TOP_K`                | Number of chunks to retrieve (example: `3`)                                        |
+| `TOXICITY_THRESHOLD`   | Toxicity cutoff, 0–1 (example: `0.5`)                                              |
+| `TOXICITY_MODEL`       | Detoxify model name (example: `original`)                                          |
+| `EMBEDDING_MODEL`      | sentence-transformers model ID (example: `sentence-transformers/all-MiniLM-L6-v2`) |
+| `CHUNK_SIZE`           | Maximum characters per chunk (example: `800`)                                      |
+| `CHUNK_OVERLAP`        | Overlap when a long paragraph is cut, at least 0 and below `CHUNK_SIZE` (example: `100`) |
+| `MAX_QUESTION_LENGTH`  | Longest question `/ask` accepts, in characters (example: `2000`)                   |
 
-All five variables are required. Settings are read and checked once, when the
-server starts. If `TOP_K` or `TOXICITY_THRESHOLD` is missing or invalid, or
-`EMBEDDING_MODEL` is missing, the server won't start and logs the error. A
-wrong `EMBEDDING_MODEL` ID isn't caught at startup: the model loads on the
-first `/ingest` or `/ask`, which then fails with `500`. If `ANTHROPIC_API_KEY`
-or `ANTHROPIC_MODEL` is missing, the server starts, but `/ask` returns `503`.
+All ten variables are required, and none has a default in code. Settings are
+read and checked once, when the server starts. If any variable other than
+`ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` is missing or invalid, the server
+won't start and logs which one. If you update from an older version, add the
+new variables from `.env.example` to your `.env`. A wrong `EMBEDDING_MODEL` or
+`TOXICITY_MODEL` name isn't caught at startup: the model loads on first use,
+which then fails with `500`. If `ANTHROPIC_API_KEY` or `ANTHROPIC_MODEL` is
+missing, the server starts, but `/ask` returns `503`.
+
+Changing `CHUNK_SIZE` or `CHUNK_OVERLAP` only affects documents ingested
+afterwards. Delete `data/chroma/` and run `/ingest` again to re-chunk
+everything.
 
 `.env` is loaded from the project root, and values already set in the process
 environment take precedence. `.env` is git-ignored. Restart the server after
@@ -98,7 +118,9 @@ curl -X POST http://127.0.0.1:8000/ingest
 curl -X POST http://127.0.0.1:8000/ask \
   -H "Content-Type: application/json" \
   -d '{"question":"What does the document say?"}'
-# {"answer":"..."}
+# {"answer":"The sample covers setup [1].",
+#  "citations":[{"id":1,"source":"sample.md","section":"Sample > Setup",
+#                "chunk_index":1,"quote":"..."}]}
 ```
 
 Interactive API docs are available at <http://127.0.0.1:8000/docs>.
@@ -122,12 +144,13 @@ or return poor or duplicate matches.
 | Endpoint       | Request body          | Success                      | Errors                                                                                 |
 | -------------- | --------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
 | `POST /ingest` | none                  | `200 {"chunks_ingested": n}` | `404` document directory missing                                                       |
-| `POST /ask`    | `{"question": "..."}` | `200 {"answer": "..."}`      | `422` empty, too long (>2000 chars) or toxic question · `503` missing API key or model |
+| `POST /ask`    | `{"question": "..."}` | `200 {"answer": "...", "citations": [...]}` | `422` empty, too long (over `MAX_QUESTION_LENGTH`) or toxic question · `503` missing API key or model |
 
 Error bodies come in two shapes:
 
-- `404`, `503`, and `422` for a toxic question: `{"detail": "<message>"}`
-- `422` for an empty or too-long question (request validation):
+- `404`, `503`, and `422` for a too-long or toxic question:
+  `{"detail": "<message>"}`
+- `422` for an empty question (request validation):
   `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}`
 
 Request and response schemas are Pydantic models in [`src/spec/`](src/spec/).
@@ -175,4 +198,6 @@ toxicity check, so no API key or model download is needed.
   `data/chroma/` and run `/ingest` again.
 - Anthropic timeouts, rate limits and API errors aren't mapped to specific
   responses; they surface as `500`.
-- Planned: more file types, source citations in answers, streaming responses.
+- Chunks ingested before citations were added have no stored heading path, so
+  their citations show an empty `section`. Run `/ingest` again to fill it in.
+- Planned: more file types, streaming responses.
